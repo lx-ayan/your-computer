@@ -177,6 +177,53 @@ export function loadHotkeyBindings(): HotkeyBinding[] {
   }
 }
 
+function persistHotkeyStateToDisk(bindings: HotkeyBinding[]) {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  void import("@tauri-apps/api/core")
+    .then(({ invoke }) => {
+      let wake = "Control+Tab";
+      try {
+        const w = localStorage.getItem("yc-hotkey-wake-accelerator");
+        if (typeof w === "string" && w.trim()) wake = w.trim();
+      } catch {
+        /* ignore */
+      }
+      return invoke("save_hotkey_state", {
+        json: JSON.stringify({ bindings, wake }),
+      });
+    })
+    .catch((err) => console.warn("save_hotkey_state failed", err));
+}
+
+/** 从磁盘灌回 localStorage（主窗同步前调用，解决多 WebView 存储隔离） */
+export async function hydrateHotkeyBindingsFromDisk(): Promise<HotkeyBinding[]> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return loadHotkeyBindings();
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const raw = await invoke<string>("load_hotkey_state");
+    if (!raw || !raw.trim()) return loadHotkeyBindings();
+    const parsed = JSON.parse(raw) as {
+      bindings?: unknown;
+      wake?: unknown;
+    };
+    const list = normalize(parsed.bindings ?? []);
+    try {
+      localStorage.setItem(HOTKEY_BINDINGS_KEY, JSON.stringify(list));
+      if (typeof parsed.wake === "string" && parsed.wake.trim()) {
+        localStorage.setItem("yc-hotkey-wake-accelerator", parsed.wake.trim());
+      }
+    } catch {
+      /* ignore */
+    }
+    return list;
+  } catch (err) {
+    console.warn("load_hotkey_state failed", err);
+    return loadHotkeyBindings();
+  }
+}
+
 export function saveHotkeyBindings(list: HotkeyBinding[]): HotkeyBinding[] {
   const next = normalize(list);
   try {
@@ -184,6 +231,7 @@ export function saveHotkeyBindings(list: HotkeyBinding[]): HotkeyBinding[] {
   } catch (err) {
     console.error("save hotkey bindings failed", err);
   }
+  persistHotkeyStateToDisk(next);
   try {
     window.dispatchEvent(
       new CustomEvent(HOTKEY_BINDINGS_EVENT, { detail: next }),

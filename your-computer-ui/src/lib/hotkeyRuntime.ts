@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   isRegistered,
@@ -7,16 +8,55 @@ import {
   unregisterAll,
 } from "@tauri-apps/plugin-global-shortcut";
 import {
+  hydrateHotkeyBindingsFromDisk,
   loadHotkeyBindings,
   type HotkeyBinding,
   type HotkeyTarget,
 } from "./hotkeyBindings";
 import { loadWakeAccelerator } from "./hotkeyWake";
 
+/** 主窗内存缓存：防止子窗关闭后用空 localStorage 把热键卸掉 */
+let lastHostBindings: HotkeyBinding[] | null = null;
+
 export const HOTKEY_BINDER_LABEL = "hotkey-binder";
+/** 全局热键必须挂在主窗：子窗销毁后其 register 回调会一起失效 */
+export const HOTKEY_MAIN_LABEL = "main";
+export const HOTKEY_SYNC_REQUEST_EVENT = "hotkey-sync-request";
 
 function isTauri() {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** 仅主窗口可真正 register 全局快捷键 */
+export function isHotkeyHostWindow(): boolean {
+  if (!isTauri()) return true;
+  try {
+    return getCurrentWindow().label === HOTKEY_MAIN_LABEL;
+  } catch {
+    // 无法判定时宁可交给主窗，避免子窗误注册
+    return false;
+  }
+}
+
+/** 子窗保存后请求主窗重注册（不要在子窗里 syncGlobalHotkeys） */
+export async function requestGlobalHotkeySync(
+  list?: HotkeyBinding[],
+): Promise<void> {
+  const payload = list ?? null;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(HOTKEY_SYNC_REQUEST_EVENT, { detail: payload }),
+    );
+  } catch {
+    /* ignore */
+  }
+  if (!isTauri()) return;
+  try {
+    const { emit } = await import("@tauri-apps/api/event");
+    await emit(HOTKEY_SYNC_REQUEST_EVENT, payload);
+  } catch {
+    /* ignore */
+  }
 }
 
 const BINDER_OPTS = {
@@ -67,9 +107,13 @@ export async function openHotkeyBinderWindow() {
   win.once("tauri://error", (e) => {
     console.error("hotkey binder window error", e);
   });
+  // 子窗关掉后由主窗接管重注册，防止唤醒键失效
+  win.once("tauri://destroyed", () => {
+    void syncGlobalHotkeys();
+  });
 }
 
-/** 唤醒开关：已显示则关闭释放；否则打开 */
+/** 唤醒开关：已显示则隐藏；否则显示/创建（隐藏不销毁，避免热键回调被卸） */
 export async function toggleHotkeyBinderWindow() {
   if (!isTauri()) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
@@ -78,7 +122,9 @@ export async function toggleHotkeyBinderWindow() {
     try {
       const visible = await existing.isVisible();
       if (visible) {
-        await existing.close();
+        await existing.hide();
+        // 隐藏后仍由主窗确保全局热键在册
+        void syncGlobalHotkeys();
         return;
       }
       await existing.show();
@@ -212,9 +258,13 @@ export async function activateHotkeyBinding(b: HotkeyBinding) {
 
 let wakeRegistered: string | null = null;
 
-/** 注册唤醒快捷键（默认 Control+Tab）；与用户绑定分开，unregisterAll 后会重装 */
+/** 注册唤醒快捷键（默认 Control+Tab）；仅主窗；unregisterAll 后会重装 */
 export async function registerWakeHotkey(): Promise<void> {
   if (!isTauri()) return;
+  if (!isHotkeyHostWindow()) {
+    await requestGlobalHotkeySync();
+    return;
+  }
   const accel = loadWakeAccelerator();
   try {
     if (wakeRegistered && wakeRegistered !== accel) {
@@ -242,13 +292,42 @@ export async function registerWakeHotkey(): Promise<void> {
   }
 }
 
-/** 按当前 localStorage 重新注册全部全局热键（主窗口调用）；唤醒键始终保留 */
+/** 按当前状态重新注册全部全局热键（必须主窗口）；唤醒键始终保留 */
 export async function syncGlobalHotkeys(
   list?: HotkeyBinding[],
 ): Promise<{ ok: number; fail: number }> {
   if (!isTauri()) return { ok: 0, fail: 0 };
+  if (!isHotkeyHostWindow()) {
+    await requestGlobalHotkeySync(list);
+    return { ok: 0, fail: 0 };
+  }
+
+  let raw: HotkeyBinding[];
+  if (list) {
+    raw = list;
+  } else {
+    const fromDisk = await hydrateHotkeyBindingsFromDisk();
+    const fromStore = fromDisk.length > 0 ? fromDisk : loadHotkeyBindings();
+    // 磁盘/本地都空时用内存缓存，避免子窗关闭瞬间把热键清空
+    raw =
+      fromStore.length > 0
+        ? fromStore
+        : lastHostBindings != null
+          ? lastHostBindings
+          : [];
+  }
+  lastHostBindings = raw;
+  try {
+    localStorage.setItem(
+      "yc-hotkey-bindings",
+      JSON.stringify(raw),
+    );
+  } catch {
+    /* ignore */
+  }
+
   const wake = loadWakeAccelerator();
-  const bindings = (list ?? loadHotkeyBindings()).filter(
+  const bindings = raw.filter(
     (b) =>
       b.enabled &&
       b.accelerator &&
@@ -264,15 +343,16 @@ export async function syncGlobalHotkeys(
     /* 首次可能没有已注册项 */
   }
   for (const b of bindings) {
+    const binding = b;
     try {
-      await register(b.accelerator, (event) => {
+      await register(binding.accelerator, (event) => {
         if (event.state !== "Pressed") return;
-        void activateHotkeyBinding(b);
+        void activateHotkeyBinding(binding);
       });
       ok += 1;
     } catch (err) {
       fail += 1;
-      console.warn("register hotkey failed", b.accelerator, err);
+      console.warn("register hotkey failed", binding.accelerator, err);
     }
   }
   await registerWakeHotkey();

@@ -23,6 +23,26 @@ export function saveWakeAccelerator(accel: string): string {
   } catch (err) {
     console.error("save wake accelerator failed", err);
   }
+  // 与绑定一起写入磁盘，供主窗跨 WebView 读取
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    void import("@tauri-apps/api/core")
+      .then(async ({ invoke }) => {
+        let bindings: unknown[] = [];
+        try {
+          const raw = localStorage.getItem("yc-hotkey-bindings");
+          if (raw) {
+            const parsed = JSON.parse(raw) as unknown;
+            if (Array.isArray(parsed)) bindings = parsed;
+          }
+        } catch {
+          /* ignore */
+        }
+        await invoke("save_hotkey_state", {
+          json: JSON.stringify({ bindings, wake: next }),
+        });
+      })
+      .catch((err) => console.warn("save wake to disk failed", err));
+  }
   try {
     window.dispatchEvent(
       new CustomEvent(HOTKEY_WAKE_EVENT, { detail: next }),

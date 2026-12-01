@@ -2688,22 +2688,87 @@ function App({
     };
   }, []);
 
-  // 主窗口启动时注册全局热键 + 唤醒键；绑定变更时重同步
+  // 主窗口启动时注册全局热键 + 唤醒键；子窗变更后只由主窗重同步
   useEffect(() => {
     if (!isTauri()) return;
     void syncGlobalHotkeys();
-    const onChange = () => {
+    const onBindings = (ev?: Event) => {
+      const detail = (ev as CustomEvent | undefined)?.detail;
+      if (Array.isArray(detail)) {
+        try {
+          localStorage.setItem("yc-hotkey-bindings", JSON.stringify(detail));
+        } catch {
+          /* ignore */
+        }
+        void syncGlobalHotkeys(detail);
+        return;
+      }
       void syncGlobalHotkeys();
     };
-    window.addEventListener(HOTKEY_BINDINGS_EVENT, onChange);
-    let unlisten: (() => void) | undefined;
+    const onWake = (ev?: Event) => {
+      const detail = (ev as CustomEvent | undefined)?.detail;
+      if (typeof detail === "string" && detail.trim()) {
+        try {
+          localStorage.setItem("yc-hotkey-wake-accelerator", detail.trim());
+        } catch {
+          /* ignore */
+        }
+      }
+      void syncGlobalHotkeys();
+    };
+    const onSyncReq = (ev?: Event) => {
+      const detail = (ev as CustomEvent | undefined)?.detail;
+      if (Array.isArray(detail)) void syncGlobalHotkeys(detail);
+      else void syncGlobalHotkeys();
+    };
+    window.addEventListener(HOTKEY_BINDINGS_EVENT, onBindings);
+    window.addEventListener("hotkey-wake-changed", onWake);
+    window.addEventListener("hotkey-sync-request", onSyncReq);
+    let unlistenBindings: (() => void) | undefined;
+    let unlistenWake: (() => void) | undefined;
+    let unlistenSync: (() => void) | undefined;
     let unlistenClose: (() => void) | undefined;
     void import("@tauri-apps/api/event").then(({ listen }) => {
-      void listen(HOTKEY_BINDINGS_EVENT, onChange).then((fn) => {
-        unlisten = fn;
+      void listen(HOTKEY_BINDINGS_EVENT, (e) => {
+        const payload = e.payload;
+        if (Array.isArray(payload)) {
+          try {
+            localStorage.setItem("yc-hotkey-bindings", JSON.stringify(payload));
+          } catch {
+            /* ignore */
+          }
+          void syncGlobalHotkeys(payload as Parameters<typeof syncGlobalHotkeys>[0]);
+        } else {
+          void syncGlobalHotkeys();
+        }
+      }).then((fn) => {
+        unlistenBindings = fn;
+      });
+      void listen<string>("hotkey-wake-changed", (e) => {
+        const accel = typeof e.payload === "string" ? e.payload.trim() : "";
+        if (accel) {
+          try {
+            localStorage.setItem("yc-hotkey-wake-accelerator", accel);
+          } catch {
+            /* ignore */
+          }
+        }
+        void syncGlobalHotkeys();
+      }).then((fn) => {
+        unlistenWake = fn;
+      });
+      void listen("hotkey-sync-request", (e) => {
+        const payload = e.payload;
+        if (Array.isArray(payload)) {
+          void syncGlobalHotkeys(payload as Parameters<typeof syncGlobalHotkeys>[0]);
+        } else {
+          void syncGlobalHotkeys();
+        }
+      }).then((fn) => {
+        unlistenSync = fn;
       });
     });
-    // 关主窗 → 隐藏保活（不退出进程、不销毁，便于 Ctrl+Tab 唤醒）
+    // 关主窗 → 隐藏保活（不退出进程、不销毁，便于唤醒键再次唤出）
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
         event.preventDefault();
@@ -2714,8 +2779,12 @@ function App({
       })
       .catch((err) => console.warn("onCloseRequested failed", err));
     return () => {
-      window.removeEventListener(HOTKEY_BINDINGS_EVENT, onChange);
-      unlisten?.();
+      window.removeEventListener(HOTKEY_BINDINGS_EVENT, onBindings);
+      window.removeEventListener("hotkey-wake-changed", onWake);
+      window.removeEventListener("hotkey-sync-request", onSyncReq);
+      unlistenBindings?.();
+      unlistenWake?.();
+      unlistenSync?.();
       unlistenClose?.();
     };
   }, []);

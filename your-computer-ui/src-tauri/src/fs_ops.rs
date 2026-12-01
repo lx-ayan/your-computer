@@ -3,6 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PathResult {
@@ -293,8 +299,10 @@ pub fn compress_zip(path: String) -> Result<PathResult, String> {
 pub fn open_path(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {
+        // CREATE_NO_WINDOW：避免热键启动时闪一下黑色 cmd 窗口
         Command::new("cmd")
             .args(["/C", "start", "", &path])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("打开失败: {e}"))?;
         Ok(())
@@ -557,7 +565,7 @@ pub fn pick_app() -> Result<Option<String>, String> {
         .map(|p| p.to_string_lossy().to_string()))
 }
 
-/// 执行快捷指令（Windows: cmd /C）
+/// 执行快捷指令（Windows: cmd /C，隐藏控制台）
 #[tauri::command]
 pub fn run_shell_command(command: String) -> Result<(), String> {
     let cmd = command.trim();
@@ -568,6 +576,7 @@ pub fn run_shell_command(command: String) -> Result<(), String> {
     {
         std::process::Command::new("cmd")
             .args(["/C", cmd])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("执行失败: {e}"))?;
         Ok(())
@@ -844,6 +853,7 @@ pub fn open_ms_store_search(query: String) -> Result<(), String> {
         );
         Command::new("cmd")
             .args(["/C", "start", "", &url])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("打开 Store 失败: {e}"))?;
         Ok(())

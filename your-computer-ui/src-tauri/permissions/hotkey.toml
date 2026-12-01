@@ -1,0 +1,7 @@
+[[permission]]
+identifier = "allow-hotkey-store"
+description = "Persist and load hotkey bindings across windows"
+commands.allow = [
+  "save_hotkey_state",
+  "load_hotkey_state"
+]

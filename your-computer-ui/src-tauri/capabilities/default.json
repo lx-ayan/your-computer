@@ -41,6 +41,7 @@
     "allow-recycle-bin",
     "allow-tags",
     "allow-search",
-    "allow-lan"
+    "allow-lan",
+    "allow-hotkey-store"
   ]
 }

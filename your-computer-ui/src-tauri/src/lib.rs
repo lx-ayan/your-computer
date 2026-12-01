@@ -12,6 +12,7 @@ mod recycle_bin;
 mod search;
 mod special;
 mod tags;
+mod hotkey_store;
 mod vibrancy;
 
 use tauri::{Manager, WindowEvent};
@@ -90,6 +91,8 @@ pub fn run() {
             fs_ops::pick_folder,
             fs_ops::pick_app,
             fs_ops::run_shell_command,
+            hotkey_store::save_hotkey_state,
+            hotkey_store::load_hotkey_state,
             fs_ops::pick_save_file,
             fs_ops::print_html_document,
             fs_ops::open_ms_store_search,

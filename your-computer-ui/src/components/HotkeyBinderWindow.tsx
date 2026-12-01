@@ -29,7 +29,7 @@ import {
   type HotkeyTarget,
   type HotkeyTargetKind,
 } from "../lib/hotkeyBindings";
-import { runHotkeyTarget, syncGlobalHotkeys, registerWakeHotkey } from "../lib/hotkeyRuntime";
+import { runHotkeyTarget, requestGlobalHotkeySync } from "../lib/hotkeyRuntime";
 import {
   DISPLAY_MODE_OPTIONS,
   loadHotkeySettings,
@@ -594,15 +594,12 @@ export function HotkeyBinderWindow() {
     setDirty(false);
     setSaving(true);
     try {
-      const r = await syncGlobalHotkeys(saved);
-      setHint(
-        r.fail
-          ? `已保存（${r.ok} 成功，${r.fail} 失败）`
-          : `已保存并生效（${r.ok} 个热键）`,
-      );
+      // 全局热键只能挂在主窗：子窗 register 会在关闭后失效
+      await requestGlobalHotkeySync(saved);
+      setHint(`已保存，主窗口同步热键中…`);
     } catch (err) {
       setHint(
-        `已保存，注册失败: ${err instanceof Error ? err.message : String(err)}`,
+        `已保存，同步失败: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
       setSaving(false);
@@ -867,11 +864,11 @@ export function HotkeyBinderWindow() {
     const next = saveWakeAccelerator(accel);
     setWakeAccel(next);
     try {
-      await registerWakeHotkey();
-      setHint(`唤醒键已设为 ${formatWakeLabel(next)}`);
+      await requestGlobalHotkeySync();
+      setHint(`唤醒键已设为 ${formatWakeLabel(next)}（主窗口同步中）`);
     } catch (err) {
       setHint(
-        `唤醒键保存了，注册失败: ${err instanceof Error ? err.message : String(err)}`,
+        `唤醒键已保存，同步失败: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
