@@ -5335,7 +5335,7 @@ dependencies = [
 
 [[package]]
 name = "your-computer-ui"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rfd",
  "rusqlite",
