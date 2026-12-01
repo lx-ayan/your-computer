@@ -114,7 +114,7 @@ function Glyph({
 
 function ColumnHeader({ title }: { title: string }) {
   return (
-    <div className="flex h-[28px] shrink-0 items-center border-b border-black/10 bg-white px-3 text-[12px] text-[var(--finder-text-secondary)]">
+    <div className="flex h-[28px] shrink-0 items-center border-b border-black/10 bg-transparent px-3 text-[12px] text-[var(--finder-text-secondary)]">
       <span className="truncate">{title}</span>
     </div>
   );
@@ -196,7 +196,7 @@ function PreviewPane({
 
   return (
     <div
-      className="relative flex h-full shrink-0 flex-col overflow-auto bg-white"
+      className="relative flex h-full shrink-0 flex-col overflow-auto bg-transparent"
       style={{ width }}
     >
       <ColumnHeader title={item.name} />
@@ -415,7 +415,7 @@ export function ColumnsView({
   return (
     <div
       ref={scrollerRef}
-      className="flex h-full min-h-0 min-w-0 w-full overflow-x-auto bg-[var(--finder-content)]"
+      className="flex h-full min-h-0 min-w-0 w-full overflow-x-auto bg-transparent"
     >
       {columns.map((col, colIndex) => {
         const width = widths[colIndex] ?? DEFAULT_COL_WIDTH;
@@ -519,7 +519,7 @@ export function ColumnsView({
           onTrash={onTrash}
         />
       ) : (
-        <div className="flex min-w-0 flex-1 flex-col bg-white">
+        <div className="flex min-w-0 flex-1 flex-col bg-transparent">
           <ColumnHeader title="名称" />
           <div className="min-h-0 flex-1" />
         </div>

@@ -1,0 +1,248 @@
+<template>
+	<view class="page">
+		<view class="hero">
+			<text class="hero-title">局域网共享</text>
+			<text class="hero-desc">发现已开启局域网的电脑，互传文件到 .share</text>
+		</view>
+
+		<view class="toolbar">
+			<t-button
+				theme="primary"
+				size="medium"
+				block
+				:loading="scanning"
+				@click="onScan"
+			>
+				{{ scanning ? `扫描中 ${scanPct}%` : '扫描局域网' }}
+			</t-button>
+		</view>
+
+		<view class="manual card">
+			<text class="section-title">手动添加</text>
+			<t-input
+				v-model="manualIp"
+				placeholder="例如 192.168.1.8"
+				clearable
+				:borderless="false"
+			/>
+			<t-button
+				class="manual-btn"
+				theme="default"
+				variant="outline"
+				size="medium"
+				block
+				:loading="adding"
+				@click="onAddManual"
+			>
+				连接这台电脑
+			</t-button>
+		</view>
+
+		<view class="section">
+			<view class="section-head">
+				<text class="section-title">可用设备</text>
+				<text class="section-meta">{{ devices.length }} 台</text>
+			</view>
+
+			<t-empty v-if="!devices.length && !scanning" description="暂无设备，请先在电脑上开启局域网" />
+
+			<t-cell-group v-else theme="card">
+				<t-cell
+					v-for="item in devices"
+					:key="item.id"
+					:title="item.name"
+					:description="`${item.ip}:${item.port}`"
+					arrow
+					@click="openPeer(item)"
+				>
+					<template #leftIcon>
+						<view class="avatar">
+							<image
+								v-if="item.avatarDataUrl"
+								class="avatar-img"
+								:src="item.avatarDataUrl"
+								mode="aspectFill"
+							/>
+							<text v-else class="avatar-fallback">{{ avatarLetter(item.name) }}</text>
+						</view>
+					</template>
+				</t-cell>
+			</t-cell-group>
+		</view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import {
+		type LanDevice,
+		fetchDeviceInfo,
+		scanLanDevices,
+	} from '../../utils/lan'
+
+	const devices = ref<LanDevice[]>([])
+	const scanning = ref(false)
+	const scanPct = ref(0)
+	const manualIp = ref('')
+	const adding = ref(false)
+
+	function avatarLetter(name: string): string {
+		const t = (name || '').trim()
+		return t ? t.charAt(0).toUpperCase() : '?'
+	}
+
+	function upsertDevice(device: LanDevice) {
+		const list = devices.value.slice()
+		const idx = list.findIndex((d) => d.id === device.id || d.ip === device.ip)
+		if (idx >= 0) {
+			list[idx] = device
+		} else {
+			list.push(device)
+		}
+		list.sort((a, b) => a.name.localeCompare(b.name, 'zh'))
+		devices.value = list
+	}
+
+	async function onScan() {
+		if (scanning.value) return
+		scanning.value = true
+		scanPct.value = 0
+		try {
+			const list = await scanLanDevices((done, total) => {
+				scanPct.value = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
+			})
+			devices.value = list
+			if (!list.length) {
+				uni.showToast({ title: '未发现设备，可手动输入 IP', icon: 'none' })
+			}
+		} catch (e) {
+			uni.showToast({
+				title: e instanceof Error ? e.message : '扫描失败',
+				icon: 'none',
+			})
+		} finally {
+			scanning.value = false
+			scanPct.value = 0
+		}
+	}
+
+	async function onAddManual() {
+		const ip = manualIp.value.trim()
+		if (!ip) {
+			uni.showToast({ title: '请输入 IP', icon: 'none' })
+			return
+		}
+		adding.value = true
+		try {
+			const device = await fetchDeviceInfo(ip)
+			if (!device) {
+				uni.showToast({ title: '连不上，确认电脑已开局域网', icon: 'none' })
+				return
+			}
+			upsertDevice(device)
+			manualIp.value = ''
+			openPeer(device)
+		} finally {
+			adding.value = false
+		}
+	}
+
+	function openPeer(device: LanDevice) {
+		uni.navigateTo({
+			url:
+				`/pages/peer/peer?ip=${encodeURIComponent(device.ip)}` +
+				`&port=${device.port}` +
+				`&name=${encodeURIComponent(device.name)}` +
+				`&id=${encodeURIComponent(device.id)}`,
+		})
+	}
+
+	onShow(() => {
+		// 回到列表时不强制重扫，保留上次结果
+	})
+</script>
+
+<style>
+	.page {
+		min-height: 100vh;
+		padding: 24rpx 24rpx 48rpx;
+		background: linear-gradient(180deg, #eef3ff 0%, #f5f6f8 42%, #f5f6f8 100%);
+		box-sizing: border-box;
+	}
+
+	.hero {
+		padding: 28rpx 8rpx 12rpx;
+	}
+
+	.hero-title {
+		display: block;
+		font-size: 44rpx;
+		font-weight: 700;
+		color: #1a1a1a;
+		margin-bottom: 12rpx;
+	}
+
+	.hero-desc {
+		display: block;
+		font-size: 26rpx;
+		color: rgba(0, 0, 0, 0.45);
+		line-height: 1.5;
+	}
+
+	.toolbar {
+		margin: 24rpx 0;
+	}
+
+	.card {
+		background: #fff;
+		border-radius: 20rpx;
+		padding: 24rpx;
+		margin-bottom: 28rpx;
+		box-shadow: 0 8rpx 28rpx rgba(15, 40, 100, 0.06);
+	}
+
+	.manual-btn {
+		margin-top: 20rpx;
+	}
+
+	.section-head {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 8rpx 16rpx;
+	}
+
+	.section-title {
+		font-size: 30rpx;
+		font-weight: 600;
+		color: #1a1a1a;
+	}
+
+	.section-meta {
+		font-size: 24rpx;
+		color: rgba(0, 0, 0, 0.4);
+	}
+
+	.avatar {
+		width: 72rpx;
+		height: 72rpx;
+		border-radius: 50%;
+		background: #d6e3ff;
+		overflow: hidden;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		margin-right: 8rpx;
+	}
+
+	.avatar-img {
+		width: 72rpx;
+		height: 72rpx;
+	}
+
+	.avatar-fallback {
+		font-size: 28rpx;
+		font-weight: 600;
+		color: #0052d9;
+	}
+</style>

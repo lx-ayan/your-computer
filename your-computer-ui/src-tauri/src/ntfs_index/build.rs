@@ -147,6 +147,10 @@ pub fn ensure_indexed(mgr: &mut IndexManager) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn build_one(letter: char) -> Result<Index, String> {
+    build_ntfs_index(letter)
+}
+
 pub fn index_status(mgr: &IndexManager) -> serde_json::Value {
     serde_json::json!({
         "volumes": mgr.volumes,

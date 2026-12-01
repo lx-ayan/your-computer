@@ -23,6 +23,10 @@ commands.allow = [
   "read_file_base64",
   "write_file_base64",
   "pick_open_files",
+  "pick_any_file",
+  "pick_folder",
+  "pick_app",
+  "run_shell_command",
   "pick_save_file",
   "print_html_document",
   "open_ms_store_search"

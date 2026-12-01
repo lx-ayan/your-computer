@@ -1,7 +1,7 @@
 {
   "name": "your-computer-ui",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -19,6 +19,7 @@
     "@hufe921/canvas-editor": "^1.2.0",
     "@hufe921/canvas-editor-plugin-docx": "^1.0.0",
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-global-shortcut": "^2.4.1",
     "@tauri-apps/plugin-opener": "^2",
     "@uiw/react-markdown-preview": "^5.2.1",
     "@uiw/react-md-editor": "^4.2.4",
@@ -27,6 +28,7 @@
     "exceljs": "^4.4.0",
     "lucide-react": "^1.72.0",
     "morphicons": "^2.0.2",
+    "qrcode.react": "^4.2.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-file-viewer-ts": "^0.0.30",

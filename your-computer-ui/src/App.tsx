@@ -61,11 +61,7 @@ import {
   FavBarMenu,
   type FavBarMenuItem,
 } from "./components/FavBarMenu";
-import {
-  DEFAULT_LIQUID_GLASS_CONFIG,
-  LiquidGlass,
-  useSpring,
-} from "./components/LiquidGlass";
+import { useSpring } from "./components/LiquidGlass";
 import { useVirtualRange } from "./hooks/useVirtualRange";
 import {
   fetchShellIconsBatched,
@@ -87,8 +83,21 @@ import {
   type AppIconKey,
   type IconSettings,
 } from "./lib/iconSettings";
-import { isImageFilePath } from "./lib/profile";
+import { isImageFilePath, loadProfile } from "./lib/profile";
+import {
+  LAN_INCOMING_OFFER_EVENT,
+  LAN_TRANSFER_COMPLETE_EVENT,
+  loadLanEnabled,
+  openLanOfferWindow,
+  openLanShareWindow,
+  type LanIncomingOffer,
+} from "./lib/lan";
 import { showAlert } from "./lib/appDialog";
+import { HOTKEY_BINDINGS_EVENT } from "./lib/hotkeyBindings";
+import {
+  openHotkeyBinderWindow,
+  syncGlobalHotkeys,
+} from "./lib/hotkeyRuntime";
 
 function infoWindowLabel(path: string) {
   let h = 0;
@@ -215,6 +224,8 @@ async function openBrowseWindow(
 
 async function openSearchWindow() {
   if (!isTauri()) return;
+  // 先丢到后台线程建索引，不阻塞开窗 / 主界面
+  void invoke("warmup_search_index").catch(() => undefined);
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const label = "search-all";
   const existing = await WebviewWindow.getByLabel(label);
@@ -269,7 +280,18 @@ async function openSettingsWindow() {
   });
 }
 
+async function hideMainToBackground() {
+  if (!isTauri()) return;
+  const win = getCurrentWindow();
+  try {
+    await win.hide();
+  } catch (err) {
+    console.warn("hide main failed", err);
+  }
+}
+
 type BuiltinEditorKind = "word" | "markdown" | "excel";
+type BuiltinAppKind = BuiltinEditorKind | "hotkey";
 
 async function openBuiltinEditorWindow(
   kind: BuiltinEditorKind,
@@ -819,8 +841,8 @@ const topItems: SidebarItem[] = [
 const builtinAppEntries: {
   id: AppIconKey;
   label: string;
-  kind: BuiltinEditorKind;
-  blankName: string;
+  kind: BuiltinAppKind;
+  blankName?: string;
 }[] = [
   { id: "vword", label: "VWord", kind: "word", blankName: "未命名.docx" },
   { id: "vexcel", label: "VExcel", kind: "excel", blankName: "未命名.xlsx" },
@@ -830,6 +852,7 @@ const builtinAppEntries: {
     kind: "markdown",
     blankName: "未命名.md",
   },
+  { id: "vhotkey", label: "热键快绑", kind: "hotkey" },
 ];
 
 const favorites: SidebarItem[] = [
@@ -1049,9 +1072,16 @@ const mockFiles: Record<string, FileItem[]> = {
   ],
 };
 
-function SidebarGlyph({ type }: { type: SidebarIconType }) {
-  const className =
-    "mt-[0.125em] size-[15px] shrink-0 text-[var(--finder-icon)]";
+function SidebarGlyph({
+  type,
+  active = false,
+}: {
+  type: SidebarIconType;
+  active?: boolean;
+}) {
+  const className = `mt-[0.125em] size-[15px] shrink-0 ${
+    active ? "text-white" : "text-[var(--finder-icon)]"
+  }`;
   const stroke = 2.5;
 
   switch (type) {
@@ -1146,26 +1176,27 @@ function SidebarButton({
   return (
     <button
       type="button"
-      className={`flex w-full items-center gap-[7px] rounded-[6px] px-[10px] py-[4px] text-left text-[13px] leading-[18px] text-[var(--finder-text)] ${
+      className={`flex w-full items-center gap-[7px] rounded-[6px] px-[10px] py-[4px] text-left text-[13px] leading-[18px] ${
         active
-          ? "bg-[var(--finder-sidebar-selected)] font-medium"
-          : "hover:bg-[var(--finder-hover)]"
+          ? "bg-[rgba(1,101,225,0.72)] font-medium text-white"
+          : "text-[var(--finder-text)] hover:bg-[var(--finder-hover)]"
       }`}
       onClick={() => onSelect(item.id)}
     >
-      <SidebarGlyph type={item.icon} />
+      <SidebarGlyph type={item.icon} active={active} />
       <span className="truncate">{item.label}</span>
     </button>
   );
 }
 
 const BUILTIN_APP_TILE: Record<
-  BuiltinEditorKind,
+  BuiltinAppKind,
   { bg: string; glyph: string }
 > = {
   word: { bg: "#2b5cff", glyph: "W" },
   excel: { bg: "#1f7a3f", glyph: "X" },
   markdown: { bg: "#5b5b5f", glyph: "M" },
+  hotkey: { bg: "#af52de", glyph: "⌘" },
 };
 
 function BuiltinAppsPage({
@@ -1335,7 +1366,7 @@ function App({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
-  const contentRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -1344,14 +1375,43 @@ function App({
     baseIds: string[];
     moved: boolean;
   } | null>(null);
-  const glassConfig = DEFAULT_LIQUID_GLASS_CONFIG;
-  // 外壳玻璃关掉（0 需 LiquidGlass 显式支持，否则会被默认值吞掉）
-  const shellGlassConfig = {
-    ...DEFAULT_LIQUID_GLASS_CONFIG,
-    frost: 0.6,
-    tint: 0.22,
-    scale: 36,
-  };
+  // 亚克力磨砂 + CSS 白色半透明提亮（与热键快绑同套路）
+  useEffect(() => {
+    const isTauri =
+      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!isTauri) return;
+    let cancelled = false;
+    const apply = async () => {
+      try {
+        const win = getCurrentWindow();
+        await win.setBackgroundColor([0, 0, 0, 0]);
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        await getCurrentWebview().setBackgroundColor([0, 0, 0, 0]);
+      } catch {
+        /* ignore */
+      }
+      try {
+        await invoke("apply_window_acrylic", {
+          r: 255,
+          g: 255,
+          b: 255,
+          alpha: 40,
+        });
+      } catch (err) {
+        console.warn("apply_window_acrylic failed", err);
+      }
+    };
+    void apply();
+    const timers = [80, 200, 500].map((ms) =>
+      window.setTimeout(() => {
+        if (!cancelled) void apply();
+      }, ms),
+    );
+    return () => {
+      cancelled = true;
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
 
   const thisPcItems = useMemo(
     () => [...drives.map(driveToSidebarItem), trashItem],
@@ -1556,8 +1616,10 @@ function App({
     }
   }, []);
 
-  // 列表虚拟窗口（固定行高）
+  // 列表虚拟窗口（固定行高）；底部留白方便点选末行
   const LIST_ROW_H = 28;
+  const LIST_BOTTOM_PAD = 72;
+  const GRID_BOTTOM_PAD = 80;
   const listVirt = useVirtualRange(files.length, LIST_ROW_H, 10);
   const listVisible = useMemo(
     () => files.slice(listVirt.start, listVirt.end),
@@ -2578,6 +2640,86 @@ function App({
     };
   }, [commitFavDrop, commitMoveDrop]);
 
+  const navigateToRef = useRef(navigateTo);
+  navigateToRef.current = navigateTo;
+
+  // 仅启动时恢复局域网；不要挂在 navigateTo 上，否则侧栏切换会反复调 lan_set_enabled → netsh 黑框
+  useEffect(() => {
+    if (!isTauri()) return;
+    if (!loadLanEnabled()) return;
+    const p = loadProfile();
+    void invoke("lan_set_enabled", {
+      enabled: true,
+      name: p.name,
+      avatarDataUrl: p.avatarDataUrl,
+    }).catch((err) => console.warn("lan restore failed", err));
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlistenOffer: (() => void) | undefined;
+    let unlistenDone: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) => {
+      void listen<LanIncomingOffer>(LAN_INCOMING_OFFER_EVENT, (ev) => {
+        if (!ev.payload?.offerId) return;
+        void openLanOfferWindow(ev.payload);
+      }).then((fn) => {
+        unlistenOffer = fn;
+      });
+      void listen<{ shareDir?: string; path?: string }>(
+        LAN_TRANSFER_COMPLETE_EVENT,
+        (ev) => {
+          const shareDir = ev.payload?.shareDir;
+          if (!shareDir) return;
+          if (
+            activeSidebarRef.current === "shared" ||
+            currentPathRef.current === shareDir
+          ) {
+            void navigateToRef.current(shareDir, "replace");
+          }
+        },
+      ).then((fn) => {
+        unlistenDone = fn;
+      });
+    });
+    return () => {
+      unlistenOffer?.();
+      unlistenDone?.();
+    };
+  }, []);
+
+  // 主窗口启动时注册全局热键 + 唤醒键；绑定变更时重同步
+  useEffect(() => {
+    if (!isTauri()) return;
+    void syncGlobalHotkeys();
+    const onChange = () => {
+      void syncGlobalHotkeys();
+    };
+    window.addEventListener(HOTKEY_BINDINGS_EVENT, onChange);
+    let unlisten: (() => void) | undefined;
+    let unlistenClose: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) => {
+      void listen(HOTKEY_BINDINGS_EVENT, onChange).then((fn) => {
+        unlisten = fn;
+      });
+    });
+    // 关主窗 → 隐藏保活（不退出进程、不销毁，便于 Ctrl+Tab 唤醒）
+    void getCurrentWindow()
+      .onCloseRequested(async (event) => {
+        event.preventDefault();
+        await hideMainToBackground();
+      })
+      .then((fn) => {
+        unlistenClose = fn;
+      })
+      .catch((err) => console.warn("onCloseRequested failed", err));
+    return () => {
+      window.removeEventListener(HOTKEY_BINDINGS_EVENT, onChange);
+      unlisten?.();
+      unlistenClose?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!isTauri()) return;
     let unlisten: (() => void) | undefined;
@@ -2636,61 +2778,13 @@ function App({
           setDriveFiles((prev) => ({ ...prev, [preferred.id]: items }));
           setSelectedIds([]);
         }
-
-        // 其余盘根目录后台预加载缓存
-        await Promise.all(
-          list
-            .filter((d) => d.id !== preferred?.id)
-            .map(async (drive) => {
-              try {
-                const entries = await invoke<DirEntryInfo[]>("list_dir", {
-                  path: drive.path,
-                });
-                if (cancelled) return;
-                setDriveFiles((prev) => ({
-                  ...prev,
-                  [drive.id]: entries.map(toFileItem),
-                }));
-              } catch (err) {
-                console.error(`list_dir failed for ${drive.path}`, err);
-                if (!cancelled) {
-                  setDriveFiles((prev) => ({ ...prev, [drive.id]: [] }));
-                }
-              }
-            }),
-        );
+        // 其余盘 / 废纸篓 / 桌面按需加载，后台不预扫盘
       } catch (err) {
         console.error("list_drives failed", err);
       }
     };
 
     void loadDrives();
-
-    // 启动时预热废纸篓/桌面磁盘缓存，切过去不卡
-    void (async () => {
-      try {
-        const peeked = await invoke<DirEntryInfo[] | null>("peek_recycle_bin");
-        if (!cancelled && peeked?.length) {
-          trashCacheRef.current = peeked.map(toFileItem);
-        }
-      } catch {
-        /* ignore */
-      }
-      try {
-        const desk = await invoke<string>("get_special_folder", {
-          name: "desktop",
-        });
-        if (cancelled || !desk) return;
-        specialPathRef.current.desktop = desk;
-        const entries = await invoke<DirEntryInfo[]>("list_dir", {
-          path: desk,
-        });
-        if (cancelled) return;
-        dirCacheRef.current.set(normPathKey(desk), entries.map(toFileItem));
-      } catch {
-        /* ignore */
-      }
-    })();
 
     return () => {
       cancelled = true;
@@ -2865,13 +2959,26 @@ function App({
       return;
     }
 
-    // 共享：暂未实现，空页面
+    // 共享：安装目录下的 .share
     if (id === "shared") {
-      setCurrentPath(null);
-      setFolderItems([]);
-      setNavStack([]);
-      setNavIndex(-1);
       setSelectedIds([]);
+      setMarquee(null);
+      if (!isTauri()) {
+        setCurrentPath(null);
+        setFolderItems([]);
+        setNavStack([]);
+        setNavIndex(-1);
+        return;
+      }
+      void invoke<string>("lan_get_share_dir")
+        .then((path) => navigateTo(path, "replace"))
+        .catch((err) => {
+          console.error("lan_get_share_dir failed", err);
+          setCurrentPath(null);
+          setFolderItems([]);
+          setNavStack([]);
+          setNavIndex(-1);
+        });
       return;
     }
 
@@ -3389,7 +3496,7 @@ function App({
 
       if (id === "share" && isTauri()) {
         const path = itemPath ?? dir;
-        if (path) await invoke("share_path", { path });
+        if (path) await openLanShareWindow(path);
         return;
       }
 
@@ -3574,27 +3681,18 @@ function App({
 
   return (
     <div
-      className={`h-full w-full${zoomIn ? " finder-zoom-in" : ""}`}
+      className={`relative h-full w-full overflow-hidden${zoomIn ? " finder-zoom-in" : ""}`}
     >
-    <LiquidGlass
-      className="finder-window h-full w-full text-[13px] text-[var(--finder-text)]"
-      contentClassName="flex h-full min-h-0 w-full flex-row"
-      config={shellGlassConfig}
-      radius={24}
-    >
-      {/* Sidebar card: traffic lights + nav */}
+      {/* 白色半透明提亮层（叠在系统亚克力之上） */}
       <div
-        className="relative z-20 flex h-full shrink-0 flex-col py-2 pl-2 pr-0"
-        style={{
-          background:
-            "linear-gradient(to right, var(--finder-sidebar-rail), transparent)",
-        }}
-      >
-        <LiquidGlass
-          className="flex min-h-0 w-[220px] flex-1 flex-col shadow-[0_0_8px_rgba(0,0,0,0.06),0_2px_6px_rgba(0,0,0,0.05)]"
-          config={glassConfig}
-          radius={16}
-        >
+        className="pointer-events-none absolute inset-0 z-0"
+        style={{ background: "rgba(255, 255, 255, 0.72)" }}
+        aria-hidden
+      />
+    <div className="finder-window relative z-10 flex h-full min-h-0 w-full flex-row text-[13px] text-[var(--finder-text)]">
+      {/* Sidebar：红绿灯 → 标签 */}
+      <div className="relative z-20 flex h-full shrink-0 flex-col bg-transparent py-2 pl-2 pr-0">
+        <div className="flex min-h-0 w-[220px] flex-1 flex-col overflow-hidden rounded-[16px] bg-transparent">
           <div
             className="flex h-[52px] shrink-0 items-center gap-[8px] px-[16px]"
             data-tauri-drag-region
@@ -3604,7 +3702,8 @@ function App({
                 type="button"
                 aria-label="关闭"
                 className="size-[12px] rounded-full bg-[var(--finder-traffic-close)] outline-none"
-                onClick={() => void getCurrentWindow().close()}
+                onClick={() => void hideMainToBackground()}
+                title="关闭到后台（Ctrl+Tab 唤醒热键快绑）"
               />
               <button
                 type="button"
@@ -3621,7 +3720,7 @@ function App({
             </div>
           </div>
 
-          <nav className="min-h-0 flex-1 overflow-auto px-[10px] pb-3">
+          <nav className="hk-sidebar-scroll min-h-0 flex-1 overflow-auto px-[10px] pb-3">
             <ul className="mb-3 space-y-[1px]">
               {topItems.map((item) => (
                 <li key={item.id}>
@@ -3682,8 +3781,8 @@ function App({
                         type="button"
                         className={`flex w-full items-center gap-[8px] rounded-[6px] px-[10px] py-[4px] text-left text-[13px] ${
                           active
-                            ? "bg-[var(--finder-sidebar-selected)] font-medium"
-                            : "hover:bg-[var(--finder-hover)]"
+                            ? "bg-[rgba(1,101,225,0.72)] font-medium text-white"
+                            : "text-[var(--finder-text)] hover:bg-[var(--finder-hover)]"
                         }`}
                         onClick={() => handleSidebarSelect(tag.id)}
                       >
@@ -3700,12 +3799,12 @@ function App({
             </section>
             ) : null}
           </nav>
-        </LiquidGlass>
+        </div>
       </div>
 
-      {/* Main */}
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col bg-[var(--finder-content)]">
-        <header className="flex h-[52px] shrink-0 items-center gap-3 bg-white px-3">
+      {/* Main：与左侧同一透明底板 */}
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col bg-transparent">
+        <header className="flex h-[52px] shrink-0 items-center gap-3 bg-transparent px-3">
           <div
             className="flex min-w-0 flex-1 items-center gap-3 self-stretch"
             data-tauri-drag-region
@@ -3971,32 +4070,50 @@ function App({
             </div>
           )}
 
-          <section
-            ref={contentRef}
-            className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--finder-content)] select-none ${
-              viewMode === "columns" ? "overflow-hidden" : "overflow-auto"
-            }`}
-            onPointerDown={onContentPointerDown}
-            onPointerMove={onContentPointerMove}
-            onPointerUp={onContentPointerUp}
-            onPointerCancel={onContentPointerUp}
-            onDoubleClick={onContentDoubleClick}
-            onContextMenu={onContentContextMenu}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              if (viewMode === "list") listVirt.onScroll(el);
-              if (viewMode === "icons") {
-                const w = el.clientWidth - 40;
-                const cols = Math.max(1, Math.floor((w + 12) / (96 + 12)));
-                if (cols !== gridCols) setGridCols(cols);
-                gridVirt.onScroll(el);
-              }
-            }}
-          >
+          <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent select-none">
+            {/* 列表表头：独立容器，不随视图滚动 */}
+            {!isBuiltinApps && viewMode === "list" ? (
+              <div className="grid shrink-0 grid-cols-[minmax(0,1.4fr)_minmax(120px,0.7fr)_minmax(90px,0.5fr)_minmax(180px,1fr)] bg-transparent px-4 py-[6px] text-[12px] text-[var(--finder-text-secondary)]">
+                <span>名称</span>
+                <span>种类</span>
+                <span>大小</span>
+                <span>上次打开日期</span>
+              </div>
+            ) : null}
+
+            {/* 视图滚动容器 */}
+            <div
+              ref={contentRef}
+              className={`relative min-h-0 flex-1 bg-transparent ${
+                viewMode === "columns" || isBuiltinApps
+                  ? "overflow-hidden"
+                  : "overflow-auto"
+              }`}
+              onPointerDown={onContentPointerDown}
+              onPointerMove={onContentPointerMove}
+              onPointerUp={onContentPointerUp}
+              onPointerCancel={onContentPointerUp}
+              onDoubleClick={onContentDoubleClick}
+              onContextMenu={onContentContextMenu}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (viewMode === "list") listVirt.onScroll(el);
+                if (viewMode === "icons") {
+                  const w = el.clientWidth - 40;
+                  const cols = Math.max(1, Math.floor((w + 12) / (96 + 12)));
+                  if (cols !== gridCols) setGridCols(cols);
+                  gridVirt.onScroll(el);
+                }
+              }}
+            >
             {isBuiltinApps ? (
               <BuiltinAppsPage
                 appIcons={iconSettings.apps}
                 onOpen={(app) => {
+                  if (app.kind === "hotkey") {
+                    void openHotkeyBinderWindow();
+                    return;
+                  }
                   void openBuiltinEditorWindow(app.kind, null, app.blankName, {
                     appTitle: app.label,
                   });
@@ -4023,136 +4140,128 @@ function App({
                 dropTargetPath={fileDropTargetPath}
               />
             ) : viewMode === "list" ? (
-              <>
-                <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1.4fr)_minmax(120px,0.7fr)_minmax(90px,0.5fr)_minmax(180px,1fr)] bg-white px-4 py-[6px] text-[12px] text-[var(--finder-text-secondary)]">
-                  <span>名称</span>
-                  <span>种类</span>
-                  <span>大小</span>
-                  <span>上次打开日期</span>
-                </div>
-                {files.length === 0 ? (
-                  <p className="px-4 py-10 text-center text-[13px] text-[var(--finder-text-muted)]">
-                    没有项目
-                  </p>
-                ) : (
-                  <div
-                    className="relative w-full"
-                    style={{ height: listVirt.totalH }}
+              files.length === 0 ? (
+                <p className="px-4 py-10 text-center text-[13px] text-[var(--finder-text-muted)]">
+                  没有项目
+                </p>
+              ) : (
+                <div
+                  className="relative w-full"
+                  style={{ height: listVirt.totalH + LIST_BOTTOM_PAD }}
+                >
+                  <ul
+                    className="absolute left-0 right-0"
+                    style={{ top: listVirt.offsetY }}
                   >
-                    <ul
-                      className="absolute left-0 right-0"
-                      style={{ top: listVirt.offsetY }}
-                    >
-                      {listVisible.map((item, i) => {
-                        const index = listVirt.start + i;
-                        const active = selectedSet.has(item.id);
-                        const zebra = index % 2 === 1;
-                        const sizeLabel =
-                          item.kind === "folder" ? "--" : item.size;
-                        const dropPath =
-                          item.kind === "folder" &&
-                          item.path &&
-                          !isFavoriteFolderPath(item.path)
-                            ? item.path
-                            : undefined;
-                        const dropHover =
-                          !!dropPath &&
-                          fileDropTargetPath != null &&
-                          normFsPath(fileDropTargetPath) ===
-                            normFsPath(dropPath);
-                        return (
-                          <li
-                            key={item.id}
-                            style={{ height: LIST_ROW_H }}
-                            className="flex items-center"
+                    {listVisible.map((item, i) => {
+                      const index = listVirt.start + i;
+                      const active = selectedSet.has(item.id);
+                      const zebra = index % 2 === 1;
+                      const sizeLabel =
+                        item.kind === "folder" ? "--" : item.size;
+                      const dropPath =
+                        item.kind === "folder" &&
+                        item.path &&
+                        !isFavoriteFolderPath(item.path)
+                          ? item.path
+                          : undefined;
+                      const dropHover =
+                        !!dropPath &&
+                        fileDropTargetPath != null &&
+                        normFsPath(fileDropTargetPath) ===
+                          normFsPath(dropPath);
+                      return (
+                        <li
+                          key={item.id}
+                          style={{ height: LIST_ROW_H }}
+                          className="flex items-center"
+                        >
+                          <button
+                            type="button"
+                            data-file-id={item.id}
+                            data-drop-folder-path={dropPath}
+                            className={`mx-2 grid h-[26px] w-[calc(100%-1rem)] grid-cols-[minmax(0,1.4fr)_minmax(120px,0.7fr)_minmax(90px,0.5fr)_minmax(180px,1fr)] items-center rounded-[6px] px-2 text-left text-[13px] ${
+                              dropHover
+                                ? "bg-[rgba(0,122,255,0.14)] text-[var(--finder-text)] ring-1 ring-inset ring-[var(--finder-accent)]"
+                                : active
+                                  ? "bg-[var(--finder-row-selected)] text-[var(--finder-selected-text)]"
+                                  : zebra
+                                    ? "bg-[var(--finder-zebra)] hover:bg-[var(--finder-hover)]"
+                                    : "bg-transparent hover:bg-[var(--finder-hover)]"
+                            }`}
+                            onClick={(e) => selectFile(item.id, e)}
+                            onDoubleClick={() => openItem(item)}
+                            onPointerDown={(e) =>
+                              beginFilePointerDrag(e, item)
+                            }
                           >
-                            <button
-                              type="button"
-                              data-file-id={item.id}
-                              data-drop-folder-path={dropPath}
-                              className={`mx-2 grid h-[26px] w-[calc(100%-1rem)] grid-cols-[minmax(0,1.4fr)_minmax(120px,0.7fr)_minmax(90px,0.5fr)_minmax(180px,1fr)] items-center rounded-[6px] px-2 text-left text-[13px] ${
-                                dropHover
-                                  ? "bg-[rgba(0,122,255,0.14)] text-[var(--finder-text)] ring-1 ring-inset ring-[var(--finder-accent)]"
-                                  : active
-                                    ? "bg-[var(--finder-row-selected)] text-[var(--finder-selected-text)]"
-                                    : zebra
-                                      ? "bg-[var(--finder-zebra)] hover:bg-[var(--finder-hover)]"
-                                      : "bg-transparent hover:bg-[var(--finder-hover)]"
-                              }`}
-                              onClick={(e) => selectFile(item.id, e)}
-                              onDoubleClick={() => openItem(item)}
-                              onPointerDown={(e) =>
-                                beginFilePointerDrag(e, item)
-                              }
-                            >
-                              <span className="flex min-w-0 items-center gap-2 truncate">
-                                <TagDot
-                                  color={tagOf(item)}
-                                  className="size-[8px]"
+                            <span className="flex min-w-0 items-center gap-2 truncate">
+                              <TagDot
+                                color={tagOf(item)}
+                                className="size-[8px]"
+                              />
+                              <FileGlyph
+                                kind={item.kind}
+                                active={active}
+                                iconDataUrl={resolveIcon(item)}
+                                isImagePreview={isImagePreviewItem(item)}
+                              />
+                              {renamingId === item.id ? (
+                                <input
+                                  ref={renameInputRef}
+                                  value={renameDraft}
+                                  onChange={(e) =>
+                                    setRenameDraft(e.target.value)
+                                  }
+                                  onClick={(e) => e.stopPropagation()}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      void commitRename(
+                                        item.id,
+                                        renameDraft,
+                                      );
+                                    } else if (e.key === "Escape") {
+                                      setRenamingId(null);
+                                    }
+                                  }}
+                                  onBlur={() =>
+                                    void commitRename(item.id, renameDraft)
+                                  }
+                                  className="min-w-0 flex-1 rounded-[3px] border border-[#0165e1] bg-white px-1 py-0 text-[13px] text-[var(--finder-text)] outline-none"
                                 />
-                                <FileGlyph
-                                  kind={item.kind}
+                              ) : (
+                                <HighlightedName
+                                  name={item.name}
+                                  query={search}
                                   active={active}
-                                  iconDataUrl={resolveIcon(item)}
-                                  isImagePreview={isImagePreviewItem(item)}
+                                  className="min-w-0 flex-1 truncate"
                                 />
-                                {renamingId === item.id ? (
-                                  <input
-                                    ref={renameInputRef}
-                                    value={renameDraft}
-                                    onChange={(e) =>
-                                      setRenameDraft(e.target.value)
-                                    }
-                                    onClick={(e) => e.stopPropagation()}
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") {
-                                        e.preventDefault();
-                                        void commitRename(
-                                          item.id,
-                                          renameDraft,
-                                        );
-                                      } else if (e.key === "Escape") {
-                                        setRenamingId(null);
-                                      }
-                                    }}
-                                    onBlur={() =>
-                                      void commitRename(item.id, renameDraft)
-                                    }
-                                    className="min-w-0 flex-1 rounded-[3px] border border-[#0165e1] bg-white px-1 py-0 text-[13px] text-[var(--finder-text)] outline-none"
-                                  />
-                                ) : (
-                                  <HighlightedName
-                                    name={item.name}
-                                    query={search}
-                                    active={active}
-                                    className="min-w-0 flex-1 truncate"
-                                  />
-                                )}
-                              </span>
-                              <span
-                                className={`truncate ${active ? "text-white/90" : "text-[var(--finder-text-secondary)]"}`}
-                              >
-                                {item.kindLabel}
-                              </span>
-                              <span
-                                className={`truncate tabular-nums ${active ? "text-white/90" : "text-[var(--finder-text-secondary)]"}`}
-                              >
-                                {sizeLabel}
-                              </span>
-                              <span
-                                className={`truncate ${active ? "text-white/90" : "text-[var(--finder-text-secondary)]"}`}
-                              >
-                                {item.openedAt}
-                              </span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                )}
-              </>
+                              )}
+                            </span>
+                            <span
+                              className={`truncate ${active ? "text-white/90" : "text-[var(--finder-text-secondary)]"}`}
+                            >
+                              {item.kindLabel}
+                            </span>
+                            <span
+                              className={`truncate tabular-nums ${active ? "text-white/90" : "text-[var(--finder-text-secondary)]"}`}
+                            >
+                              {sizeLabel}
+                            </span>
+                            <span
+                              className={`truncate ${active ? "text-white/90" : "text-[var(--finder-text-secondary)]"}`}
+                            >
+                              {item.openedAt}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )
             ) : (
               <div className="min-h-full p-5">
                 {files.length === 0 ? (
@@ -4162,7 +4271,7 @@ function App({
                 ) : (
                   <div
                     className="relative w-full"
-                    style={{ height: gridVirt.totalH }}
+                    style={{ height: gridVirt.totalH + GRID_BOTTOM_PAD }}
                   >
                     <div
                       className="absolute left-0 right-0"
@@ -4278,10 +4387,11 @@ function App({
                 }}
               />
             ) : null}
+            </div>
           </section>
 
           {pickMode === "image" ? (
-            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-black/[0.08] bg-white px-4 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-black/[0.06] bg-transparent px-4 py-3">
               <span className="min-w-0 truncate text-[12px] text-[var(--finder-text-secondary)]">
                 {pickCandidate
                   ? `已选：${pickCandidate.name}`
@@ -4450,7 +4560,7 @@ function App({
         />
       ) : null}
 
-    </LiquidGlass>
+    </div>
 
     </div>
   );

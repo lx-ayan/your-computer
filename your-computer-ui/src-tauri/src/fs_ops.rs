@@ -530,6 +530,58 @@ pub fn pick_open_files() -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// 任选单个文件（热键绑定「文件」）
+#[tauri::command]
+pub fn pick_any_file() -> Result<Option<String>, String> {
+    Ok(rfd::FileDialog::new()
+        .add_filter("所有文件", &["*"])
+        .pick_file()
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+/// 选择文件夹（热键绑定「文件夹」）
+#[tauri::command]
+pub fn pick_folder() -> Result<Option<String>, String> {
+    Ok(rfd::FileDialog::new()
+        .pick_folder()
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+/// 选择应用 / 快捷方式（热键绑定「应用」）
+#[tauri::command]
+pub fn pick_app() -> Result<Option<String>, String> {
+    Ok(rfd::FileDialog::new()
+        .add_filter("应用程序", &["exe", "lnk", "bat", "cmd", "msi"])
+        .add_filter("所有文件", &["*"])
+        .pick_file()
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+/// 执行快捷指令（Windows: cmd /C）
+#[tauri::command]
+pub fn run_shell_command(command: String) -> Result<(), String> {
+    let cmd = command.trim();
+    if cmd.is_empty() {
+        return Err("指令为空".into());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", cmd])
+            .spawn()
+            .map_err(|e| format!("执行失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("sh")
+            .args(["-c", cmd])
+            .spawn()
+            .map_err(|e| format!("执行失败: {e}"))?;
+        Ok(())
+    }
+}
+
 /// 另存为对话框
 #[tauri::command]
 pub fn pick_save_file(default_name: Option<String>) -> Result<Option<String>, String> {

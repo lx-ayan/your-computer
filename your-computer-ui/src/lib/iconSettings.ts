@@ -1,7 +1,7 @@
 export type GlobalIconKey = "folder" | "video" | "audio";
 
 /** 内置应用图标键 */
-export type AppIconKey = "vword" | "vexcel" | "vmarkdown";
+export type AppIconKey = "vword" | "vexcel" | "vmarkdown" | "vhotkey";
 
 export type CustomIconRule = {
   id: string;
@@ -26,12 +26,18 @@ export const GLOBAL_ICON_LABELS: Record<GlobalIconKey, string> = {
   audio: "音频文件",
 };
 
-export const APP_ICON_KEYS: AppIconKey[] = ["vword", "vexcel", "vmarkdown"];
+export const APP_ICON_KEYS: AppIconKey[] = [
+  "vword",
+  "vexcel",
+  "vmarkdown",
+  "vhotkey",
+];
 
 export const APP_ICON_LABELS: Record<AppIconKey, string> = {
   vword: "VWord",
   vexcel: "VExcel",
   vmarkdown: "VMarkdown",
+  vhotkey: "热键快绑",
 };
 
 const VIDEO_EXTS = new Set([
@@ -64,7 +70,7 @@ const AUDIO_EXTS = new Set([
 
 export const DEFAULT_ICON_SETTINGS: IconSettings = {
   global: { folder: null, video: null, audio: null },
-  apps: { vword: null, vexcel: null, vmarkdown: null },
+  apps: { vword: null, vexcel: null, vmarkdown: null, vhotkey: null },
   custom: [],
 };
 
@@ -121,6 +127,7 @@ function normalizeSettings(raw: Partial<IconSettings> | null | undefined): IconS
       vword: asDataUrl(a.vword),
       vexcel: asDataUrl(a.vexcel),
       vmarkdown: asDataUrl(a.vmarkdown),
+      vhotkey: asDataUrl(a.vhotkey),
     },
     custom,
   };
@@ -267,7 +274,12 @@ export function decodePickTarget(raw: string | null | undefined): PickTargetPayl
   }
   if (raw.startsWith("app:")) {
     const key = raw.slice("app:".length) as AppIconKey;
-    if (key === "vword" || key === "vexcel" || key === "vmarkdown") {
+    if (
+      key === "vword" ||
+      key === "vexcel" ||
+      key === "vmarkdown" ||
+      key === "vhotkey"
+    ) {
       return { type: "app", key };
     }
   }

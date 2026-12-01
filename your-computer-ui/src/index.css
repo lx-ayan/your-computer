@@ -7,18 +7,18 @@
 
 :root {
   --finder-radius: 24px;
-  --finder-bg: #ffffff;
-  --finder-sidebar: #f8f9f9;
-  --finder-toolbar: #ffffff;
-  --finder-content: #ffffff;
-  --finder-zebra: #f4f5f5;
-  --finder-sidebar-rail: rgba(239, 243, 240, 1);
+  --finder-bg: transparent;
+  --finder-sidebar: transparent;
+  --finder-toolbar: transparent;
+  --finder-content: transparent;
+  --finder-zebra: rgba(0, 0, 0, 0.03);
+  --finder-sidebar-rail: transparent;
   --finder-text: #171918;
   --finder-text-secondary: #86868b;
   --finder-text-muted: #98989d;
   --finder-hover: rgba(0, 0, 0, 0.04);
   --finder-accent: #007aff;
-  --finder-sidebar-selected: rgba(239, 240, 240, 0.6);
+  --finder-sidebar-selected: rgba(1, 101, 225, 0.72);
   --finder-row-selected: #0165e1;
   --finder-selected-text: #ffffff;
   --finder-traffic-close: #ff5f57;
@@ -60,13 +60,24 @@
   --sidebar-ring: oklch(0.708 0 0);
 }
 
-/* 窗口壳：与侧栏同色，避免圆角抗锯齿露出白边 */
+/* 左侧导航滚动条隐藏 */
+.hk-sidebar-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.hk-sidebar-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 窗口壳：透明，透出系统亚克力；提亮由上层白色半透明层完成 */
 .finder-window {
   border: none;
   outline: none;
   border-radius: var(--finder-radius);
   overflow: hidden;
-  background: var(--finder-sidebar-rail);
+  background: transparent;
   /* 减轻 WebView 透明窗圆角锯齿 */
   transform: translateZ(0);
   -webkit-backface-visibility: hidden;
@@ -100,7 +111,8 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: transparent;
+  /* 必须透明，才能透出系统亚克力；白色提亮由 App 内半透明层负责 */
+  background: transparent !important;
 }
 
 body {
@@ -226,11 +238,14 @@ input {
   * {
     @apply border-border outline-ring/50;
   }
+  /* 不要用 bg-background：会盖住亚克力，主窗会发灰/发脏 */
   body {
-    @apply bg-background text-foreground;
+    @apply text-foreground;
+    background: transparent !important;
   }
   html {
     @apply font-sans;
+    background: transparent !important;
   }
 }
 

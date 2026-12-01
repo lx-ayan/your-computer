@@ -1,0 +1,30 @@
+{
+	"pages": [
+		{
+			"path": "pages/index/index",
+			"style": {
+				"navigationBarTitleText": "局域网共享",
+				"navigationBarBackgroundColor": "#EEF3FF"
+			}
+		},
+		{
+			"path": "pages/peer/peer",
+			"style": {
+				"navigationBarTitleText": "设备共享",
+				"enablePullDownRefresh": true
+			}
+		}
+	],
+	"globalStyle": {
+		"navigationBarTextStyle": "black",
+		"navigationBarTitleText": "Your Computer",
+		"navigationBarBackgroundColor": "#F8F8F8",
+		"backgroundColor": "#F5F6F8"
+	},
+	"uniIdRouter": {},
+	"easycom": {
+		"custom": {
+			"^t-(.*)": "@tdesign/uniapp/$1/$1.vue"
+		}
+	}
+}

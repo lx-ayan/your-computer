@@ -1,0 +1,29 @@
+{
+  "name": "your-computer-app",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Your Computer 移动端 - 局域网文件共享",
+  "scripts": {
+    "dev:h5": "uni",
+    "build:h5": "uni build"
+  },
+  "dependencies": {
+    "@dcloudio/uni-app": "3.0.0-alpha-5030820261124002",
+    "@dcloudio/uni-app-plus": "3.0.0-alpha-5030820261124002",
+    "@dcloudio/uni-components": "3.0.0-alpha-5030820261124002",
+    "@dcloudio/uni-h5": "3.0.0-alpha-5030820261124002",
+    "@tdesign/uniapp": "^1.0.0",
+    "vue": "^3.4.21"
+  },
+  "devDependencies": {
+    "@dcloudio/types": "^3.4.14",
+    "@dcloudio/uni-automator": "3.0.0-alpha-5030820261124002",
+    "@dcloudio/uni-cli-shared": "3.0.0-alpha-5030820261124002",
+    "@dcloudio/uni-stacktracey": "3.0.0-alpha-5030820261124002",
+    "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5030820261124002",
+    "@vue/runtime-core": "^3.4.21",
+    "sass": "^1.77.0",
+    "typescript": "^5.4.5",
+    "vite": "5.2.8"
+  }
+}

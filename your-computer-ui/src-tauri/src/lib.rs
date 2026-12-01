@@ -5,6 +5,7 @@ mod fs_info;
 mod fs_list;
 mod fs_ops;
 mod icons;
+mod lan;
 mod open_with;
 mod ntfs_index;
 mod recycle_bin;
@@ -13,13 +14,14 @@ mod special;
 mod tags;
 mod vibrancy;
 
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_drag::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {
                 disk_cache::init(dir);
@@ -30,7 +32,26 @@ pub fn run() {
             }
             let db = favorites::init_db(app.handle())?;
             app.manage(db);
+
+            if let Some(win) = app.get_webview_window("main") {
+                vibrancy::apply_main_window_effects(&win);
+            }
+
+            // 启动即后台建 MFT 索引，避免第一次点搜索才开始扫盘
+            ntfs_index::spawn_build_if_needed();
+
+            lan::init(app.handle().clone());
+
             Ok(())
+        })
+        // 主窗关闭改为隐藏保活；热键窗可真实关闭以释放内存
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             drives::list_drives,
@@ -65,6 +86,10 @@ pub fn run() {
             fs_ops::read_file_base64,
             fs_ops::write_file_base64,
             fs_ops::pick_open_files,
+            fs_ops::pick_any_file,
+            fs_ops::pick_folder,
+            fs_ops::pick_app,
+            fs_ops::run_shell_command,
             fs_ops::pick_save_file,
             fs_ops::print_html_document,
             fs_ops::open_ms_store_search,
@@ -84,9 +109,18 @@ pub fn run() {
             tags::set_item_tag,
             tags::list_items_by_tag,
             search::search_drive,
+            search::warmup_search_index,
             search::rebuild_search_index,
             search::search_index_status,
-            search::list_search_volumes
+            search::list_search_volumes,
+            lan::lan_get_status,
+            lan::lan_set_enabled,
+            lan::lan_update_profile,
+            lan::lan_list_peers,
+            lan::lan_get_share_dir,
+            lan::lan_respond_offer,
+            lan::lan_get_pending_offer,
+            lan::lan_send_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

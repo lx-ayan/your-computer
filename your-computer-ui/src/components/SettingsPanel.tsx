@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { QRCodeSVG } from "qrcode.react";
 import {
-  Download,
+  Copy,
   Folder,
   Heart,
   Image as ImageIcon,
@@ -11,14 +13,12 @@ import {
   Network,
   Plus,
   Search,
+  Send,
   Settings,
+  Smartphone,
   Video,
   type LucideIcon,
 } from "lucide-react";
-import {
-  DEFAULT_LIQUID_GLASS_CONFIG,
-  LiquidGlass,
-} from "./LiquidGlass";
 import {
   loadAppSettings,
   patchAppSettings,
@@ -53,6 +53,12 @@ import {
   saveProfile,
   type UserProfile,
 } from "../lib/profile";
+import {
+  loadLanEnabled,
+  saveLanEnabled,
+  LAN_PEERS_EVENT,
+  type LanPeer,
+} from "../lib/lan";
 import payWx from "../assets/pay/wx.jpg";
 import payZfb from "../assets/pay/zfb.jpg";
 
@@ -74,6 +80,7 @@ const APP_ICON_DEFAULTS: Record<
   vword: { bg: "#2b5cff", glyph: "W" },
   vexcel: { bg: "#1f7a3f", glyph: "X" },
   vmarkdown: { bg: "#5b5b5f", glyph: "M" },
+  vhotkey: { bg: "#af52de", glyph: "⌘" },
 };
 
 type SectionId =
@@ -94,7 +101,7 @@ const SIDEBAR: {
   { id: "general", label: "通用设置", icon: Settings, color: "#8e8e93" },
   { id: "icons", label: "图标设置", icon: ImageIcon, color: "#af52de" },
   { id: "lan", label: "局域网", icon: Network, color: "#34c759" },
-  { id: "apps", label: "APP 下载", icon: Download, color: "#ff9500" },
+  { id: "apps", label: "移动设备", icon: Smartphone, color: "#ff9500" },
   { id: "donate", label: "赞赏", icon: Heart, color: "#ff2d55" },
 ];
 
@@ -122,14 +129,14 @@ const SECTION_META: Record<
   },
   lan: {
     title: "局域网",
-    desc: "本机 IP、发现与共享相关选项",
+    desc: "发现附近设备，隔空投送文件到对方的 .share 文件夹",
     icon: Network,
     color: "#34c759",
   },
   apps: {
-    title: "APP 下载",
-    desc: "获取客户端与相关应用",
-    icon: Download,
+    title: "移动设备",
+    desc: "扫码打开手机端局域网共享 H5",
+    icon: Smartphone,
     color: "#ff9500",
   },
   donate: {
@@ -153,7 +160,10 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 
 function GrayPanel({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`rounded-[10px] bg-[#F7F7F7] ${className}`.trim()}>
+    <div
+      className={`rounded-[10px] ${className}`.trim()}
+      style={{ background: "rgba(255, 255, 255, 0.42)" }}
+    >
       {children}
     </div>
   );
@@ -257,10 +267,23 @@ export function SettingsPanel() {
   );
   const [draftExt, setDraftExt] = useState("");
   const [draftExtIcon, setDraftExtIcon] = useState<string | null>(null);
+  const [lanEnabled, setLanEnabled] = useState(() => loadLanEnabled());
+  const [lanPeers, setLanPeers] = useState<LanPeer[]>([]);
+  const [shareDir, setShareDir] = useState("");
+  const [lanHint, setLanHint] = useState<string | null>(null);
+  const [sendingPeerId, setSendingPeerId] = useState<string | null>(null);
+  const [copyHint, setCopyHint] = useState<string | null>(null);
   const pickTargetRef = useRef<PickTarget>({ type: "avatar" });
 
   const dirty =
     draftName.trim() !== profile.name || draftAvatar !== profile.avatarDataUrl;
+
+  const mobileH5Url = useMemo(() => {
+    const ip = localIp.trim();
+    if (!ip || ip === "…" || ip === "未知" || ip === "127.0.0.1") return null;
+    // 与 your-computer-app `npm run dev:h5` 默认端口一致
+    return `http://${ip}:5173/#/`;
+  }, [localIp]);
 
   const sidebarItems = SIDEBAR.filter(
     (item) => !(item.id === "donate" && appSettings.hideDonate),
@@ -271,6 +294,44 @@ export function SettingsPanel() {
       setSection("basic");
     }
   }, [appSettings.hideDonate, section]);
+
+  // 亚克力磨砂 + 白色半透明提亮（与主窗同套路）
+  useEffect(() => {
+    const isTauri =
+      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!isTauri) return;
+    let cancelled = false;
+    const apply = async () => {
+      try {
+        const win = getCurrentWindow();
+        await win.setBackgroundColor([0, 0, 0, 0]);
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        await getCurrentWebview().setBackgroundColor([0, 0, 0, 0]);
+      } catch {
+        /* ignore */
+      }
+      try {
+        await invoke("apply_window_acrylic", {
+          r: 255,
+          g: 255,
+          b: 255,
+          alpha: 40,
+        });
+      } catch (err) {
+        console.warn("apply_window_acrylic failed", err);
+      }
+    };
+    void apply();
+    const timers = [80, 200, 500].map((ms) =>
+      window.setTimeout(() => {
+        if (!cancelled) void apply();
+      }, ms),
+    );
+    return () => {
+      cancelled = true;
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -285,6 +346,113 @@ export function SettingsPanel() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<LanPeer[]>(LAN_PEERS_EVENT, (ev) => {
+      setLanPeers(Array.isArray(ev.payload) ? ev.payload : []);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!lanEnabled) {
+      setLanPeers([]);
+      return;
+    }
+    let cancelled = false;
+    const refresh = () => {
+      void invoke<LanPeer[]>("lan_list_peers")
+        .then((list) => {
+          if (!cancelled) setLanPeers(Array.isArray(list) ? list : []);
+        })
+        .catch(() => {
+          /* ignore */
+        });
+    };
+    refresh();
+    const t = window.setInterval(refresh, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(t);
+    };
+  }, [lanEnabled]);
+
+  useEffect(() => {
+    if (!lanEnabled) return;
+    const p = loadProfile();
+    void invoke("lan_set_enabled", {
+      enabled: true,
+      name: p.name,
+      avatarDataUrl: p.avatarDataUrl,
+    }).catch((err) => console.warn("lan_set_enabled failed", err));
+    void invoke<string>("lan_get_share_dir")
+      .then(setShareDir)
+      .catch(() => setShareDir(""));
+  }, [lanEnabled]);
+
+  async function toggleLan(next: boolean) {
+    saveLanEnabled(next);
+    setLanEnabled(next);
+    setLanHint(null);
+    const p = loadProfile();
+    try {
+      await invoke("lan_set_enabled", {
+        enabled: next,
+        name: p.name,
+        avatarDataUrl: p.avatarDataUrl,
+      });
+      if (next) {
+        const dir = await invoke<string>("lan_get_share_dir");
+        setShareDir(dir);
+      } else {
+        setLanPeers([]);
+      }
+    } catch (err) {
+      setLanHint(String(err));
+    }
+  }
+
+  async function sendToPeer(peer: LanPeer) {
+    if (sendingPeerId) return;
+    setSendingPeerId(peer.id);
+    setLanHint(`正在选择要发给 ${peer.name} 的文件…`);
+    try {
+      const picked = await invoke<string | null>("pick_any_file");
+      if (!picked) {
+        setLanHint(null);
+        return;
+      }
+      setLanHint(`等待 ${peer.name} 接受（最多 30 秒）…`);
+      await invoke("lan_send_file", {
+        peerIp: peer.ip,
+        peerPort: peer.port,
+        path: picked,
+      });
+      setLanHint(`已发送给 ${peer.name}`);
+    } catch (err) {
+      setLanHint(String(err));
+    } finally {
+      setSendingPeerId(null);
+    }
+  }
+
+  async function openShareFolder() {
+    try {
+      const dir =
+        shareDir || (await invoke<string>("lan_get_share_dir"));
+      if (dir) {
+        setShareDir(dir);
+        await invoke("open_path", { path: dir });
+      }
+    } catch (err) {
+      setLanHint(String(err));
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -441,6 +609,12 @@ export function SettingsPanel() {
       setDraftName(next.name);
       setDraftAvatar(next.avatarDataUrl);
       setSaveHint("已保存");
+      void invoke("lan_update_profile", {
+        name: next.name,
+        avatarDataUrl: next.avatarDataUrl,
+      }).catch(() => {
+        /* ignore */
+      });
     } catch {
       setSaveHint("保存失败");
     } finally {
@@ -453,20 +627,20 @@ export function SettingsPanel() {
 
   return (
     <div
-      className="flex h-full w-full overflow-hidden rounded-[12px] text-[13px] text-[#1d1d1f]"
+      className="relative flex h-full w-full overflow-hidden rounded-[12px] text-[13px] text-[#1d1d1f]"
       role="dialog"
       aria-label="系统设置"
-      style={{
-        background:
-          "linear-gradient(to right, var(--finder-sidebar-rail) 0%, #ffffff 30%, #ffffff 100%)",
-      }}
     >
-      <div className="relative z-20 flex h-full shrink-0 flex-col py-2 pl-2 pr-0">
-        <LiquidGlass
-          className="flex min-h-0 w-[220px] flex-1 flex-col shadow-[0_0_8px_rgba(0,0,0,0.06),0_2px_6px_rgba(0,0,0,0.05)]"
-          config={DEFAULT_LIQUID_GLASS_CONFIG}
-          radius={16}
-        >
+      {/* 白色半透明提亮层（叠在系统亚克力之上） */}
+      <div
+        className="pointer-events-none absolute inset-0 z-0"
+        style={{ background: "rgba(255, 255, 255, 0.72)" }}
+        aria-hidden
+      />
+
+      <div className="relative z-10 flex h-full min-h-0 w-full flex-row bg-transparent">
+      <div className="relative z-20 flex h-full shrink-0 flex-col bg-transparent py-2 pl-2 pr-0">
+        <div className="flex min-h-0 w-[220px] flex-1 flex-col overflow-hidden rounded-[16px] bg-transparent">
           <div
             className="flex h-[52px] shrink-0 items-center gap-[8px] px-[16px]"
             data-tauri-drag-region
@@ -512,7 +686,7 @@ export function SettingsPanel() {
             </div>
           </div>
 
-          <nav className="min-h-0 flex-1 space-y-[1px] overflow-y-auto px-2 pb-3">
+          <nav className="hk-sidebar-scroll min-h-0 flex-1 space-y-[1px] overflow-y-auto px-2 pb-3">
             {sidebarItems.map((item) => {
               const Icon = item.icon;
               const active = item.id === section;
@@ -522,7 +696,7 @@ export function SettingsPanel() {
                   type="button"
                   className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-[5px] text-left text-[13px] ${
                     active
-                      ? "bg-[#0165E1] text-white"
+                      ? "bg-[rgba(1,101,225,0.72)] font-medium text-white"
                       : "text-[#1d1d1f] hover:bg-black/[0.05]"
                   }`}
                   onClick={() => setSection(item.id)}
@@ -540,10 +714,10 @@ export function SettingsPanel() {
               );
             })}
           </nav>
-        </LiquidGlass>
+        </div>
       </div>
 
-      <section className="relative z-10 flex min-w-0 flex-1 flex-col">
+      <section className="relative z-10 flex min-w-0 flex-1 flex-col bg-transparent">
         <div className="h-10 shrink-0" data-tauri-drag-region />
         <div className="px-8 pb-4">
           <GrayPanel className="flex items-start gap-4 px-4 py-3.5">
@@ -919,14 +1093,155 @@ export function SettingsPanel() {
           ) : null}
 
           {section === "lan" ? (
-            <GrayPanel className="overflow-hidden divide-y divide-black/[0.06]">
-              <InfoRow label="本机 IP" value={localIp} />
-              <InfoRow label="状态" value="未启用局域网发现" />
-            </GrayPanel>
+            <div className="space-y-3">
+              <GrayPanel className="overflow-hidden divide-y divide-black/[0.06]">
+                <SettingToggle
+                  label="开启局域网"
+                  desc="开启后，附近同样开启的设备会互相发现（端口 5252）"
+                  checked={lanEnabled}
+                  onChange={(v) => void toggleLan(v)}
+                />
+                <InfoRow label="本机 IP" value={localIp} />
+                <InfoRow
+                  label="状态"
+                  value={
+                    lanEnabled
+                      ? `已启用 · ${lanPeers.length} 台附近设备`
+                      : "未启用局域网发现"
+                  }
+                />
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-4 px-3.5 py-[12px] text-left"
+                  onClick={() => void openShareFolder()}
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-[#1d1d1f]">
+                      接收文件夹
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] leading-[14px] text-[#6e6e73]">
+                      {shareDir || "安装目录下的 .share"}
+                    </span>
+                  </span>
+                  <Folder className="size-4 shrink-0 text-[#6e6e73]" />
+                </button>
+              </GrayPanel>
+
+              {lanEnabled ? (
+                <GrayPanel className="overflow-hidden">
+                  <div className="px-3.5 py-2.5 text-[12px] text-[#6e6e73]">
+                    附近的人
+                  </div>
+                  {lanPeers.length === 0 ? (
+                    <div className="px-3.5 pb-4 text-[13px] text-[#8e8e93]">
+                      正在搜索同一局域网内已开启的设备…
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-black/[0.06]">
+                      {lanPeers.map((peer) => (
+                        <li
+                          key={peer.id}
+                          className="flex items-center gap-3 px-3.5 py-2.5"
+                        >
+                          <AvatarBadge
+                            name={peer.name}
+                            avatarDataUrl={peer.avatarDataUrl}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <div className="truncate text-[13px] text-[#1d1d1f]">
+                                {peer.name}
+                              </div>
+                              {peer.kind === "mobile" || peer.port === 0 ? (
+                                <span className="shrink-0 rounded-full bg-[#ff9500]/0.15] px-1.5 py-0.5 text-[10px] font-medium text-[#c93400]">
+                                  手机
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="truncate text-[11px] text-[#6e6e73]">
+                              {peer.ip}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={sendingPeerId != null}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#0a84ff] px-3 py-1 text-[12px] font-medium text-white disabled:opacity-50"
+                            onClick={() => void sendToPeer(peer)}
+                          >
+                            <Send className="size-3" />
+                            {sendingPeerId === peer.id ? "发送中" : "投送"}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </GrayPanel>
+              ) : null}
+
+              {lanHint ? (
+                <p className="px-1 text-[12px] leading-[16px] text-[#6e6e73]">
+                  {lanHint}
+                </p>
+              ) : null}
+            </div>
           ) : null}
 
           {section === "apps" ? (
-            <PlaceholderCard text="暂无可用下载" />
+            <div className="flex flex-col items-center gap-4 px-2 py-3">
+              {mobileH5Url ? (
+                <>
+                  <div className="rounded-[16px] bg-white p-4 shadow-[0_8px_28px_rgba(15,40,100,0.08)]">
+                    <QRCodeSVG
+                      value={mobileH5Url}
+                      size={200}
+                      level="M"
+                      marginSize={2}
+                      bgColor="#ffffff"
+                      fgColor="#1d1d1f"
+                      title="手机端 H5"
+                    />
+                  </div>
+                  <div className="w-full max-w-[320px] text-center">
+                    <p className="text-[13px] font-medium text-[#1d1d1f]">
+                      扫码打开手机端
+                    </p>
+                    <p className="mt-1 text-[12px] leading-[18px] text-[#6e6e73]">
+                      手机需与电脑同一局域网，并先在本机启动移动端 H5
+                      （your-computer-app → npm run dev:h5）
+                    </p>
+                  </div>
+                  <div className="flex w-full max-w-[360px] items-center gap-2 rounded-[12px] bg-black/[0.04] px-3 py-2">
+                    <span
+                      className="min-w-0 flex-1 truncate text-[12px] text-[#1d1d1f]"
+                      title={mobileH5Url}
+                    >
+                      {mobileH5Url}
+                    </span>
+                    <button
+                      type="button"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#0a84ff] px-2.5 py-1 text-[11px] font-medium text-white"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(mobileH5Url)
+                          .then(() => {
+                            setCopyHint("已复制链接");
+                            window.setTimeout(() => setCopyHint(null), 1600);
+                          })
+                          .catch(() => setCopyHint("复制失败"));
+                      }}
+                    >
+                      <Copy className="size-3" />
+                      复制
+                    </button>
+                  </div>
+                  {copyHint ? (
+                    <p className="text-[12px] text-[#34c759]">{copyHint}</p>
+                  ) : null}
+                </>
+              ) : (
+                <PlaceholderCard text="正在获取本机 IP，请稍候…" />
+              )}
+            </div>
           ) : null}
 
           {section === "donate" ? (
@@ -962,6 +1277,7 @@ export function SettingsPanel() {
           ) : null}
         </div>
       </section>
+      </div>
     </div>
   );
 }

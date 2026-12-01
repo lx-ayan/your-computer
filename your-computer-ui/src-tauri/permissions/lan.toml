@@ -1,0 +1,13 @@
+[[permission]]
+identifier = "allow-lan"
+description = "允许局域网发现与隔空投送"
+commands.allow = [
+  "lan_get_status",
+  "lan_set_enabled",
+  "lan_update_profile",
+  "lan_list_peers",
+  "lan_get_share_dir",
+  "lan_respond_offer",
+  "lan_get_pending_offer",
+  "lan_send_file"
+]

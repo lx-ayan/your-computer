@@ -1,6 +1,6 @@
 [package]
 name = "your-computer-ui"
-version = "1.0.2"
+version = "1.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -37,7 +37,14 @@ windows = { version = "0.62.2", features = [
 ] }
 rfd = "0.18.0"
 tauri-plugin-drag = "2.1.1"
+tauri-plugin-global-shortcut = "2.4.1"
+socket2 = "0.6"
 
+# 生产包必须开启 custom-protocol，否则主窗会去连 http://localhost:1420
+# `tauri dev` 会用 --no-default-features 关掉它以使用 Vite
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
